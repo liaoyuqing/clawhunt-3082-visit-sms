@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -10,6 +11,7 @@ from sqlalchemy import select
 from app.models.booking import Booking
 from app.models.notify_log import VisitNotifyLog
 from app.scheduler import REMINDER_HOUR, REMINDER_JOB_ID, REMINDER_MINUTE, reminder_trigger
+from app.services.manage_link import verify_manage_link
 from app.services.reminder import dedupe_key_for, run_due_reminders
 from app.services.sms.templates import TEMPLATE_CANCEL_RECEIPT, TEMPLATE_VISIT_REMINDER
 
@@ -57,8 +59,14 @@ def test_reminder_carries_the_manage_short_link(create_booking, provider, settin
     provider.outbox.clear()
     run_due_reminders(settings, session_factory, notifier, target_date=today() + timedelta(days=1))
     record = provider.outbox[0]
-    assert record.params["link"] == booking["manage_url"]
-    assert record.params["link"].startswith(settings.public_base_url.rstrip("/") + "/m/")
+    link = record.params["link"]
+    # 链接在发送时刻重新签发，过期时间戳可能与创建响应差 1 秒，因此比对编码与签名是否有效，
+    # 而不是整串相等（整串相等会让用例在跨秒时随机失败）
+    assert link.startswith(settings.public_base_url.rstrip("/") + "/m/")
+    code, _, query = link.split("/m/", 1)[1].partition("?")
+    params = dict(part.split("=", 1) for part in query.split("&"))
+    assert code == urlparse(booking["manage_url"]).path.rsplit("/", 1)[-1], "提醒指向同一预约的管理短链"
+    assert verify_manage_link(settings, code, int(params["e"]), params["s"]), "提醒里的短链签名有效"
 
 
 def test_cancelled_booking_never_receives_reminder(

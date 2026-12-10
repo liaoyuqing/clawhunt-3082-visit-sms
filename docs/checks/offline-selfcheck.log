@@ -1,0 +1,30 @@
+PASS 确认短信含日期
+PASS 确认短信含时段
+PASS 确认短信含核验码
+PASS 确认短信含管理短链
+PASS 提醒短信含日期与时段
+PASS 提醒短信带短链且不含核验码
+PASS 取消回执含预约号
+PASS 取消回执含原日期时段
+PASS 取消回执不含核验码
+PASS 退避序列为 1/2/4 秒
+PASS 退避被上限截断
+PASS 默认最多 4 次发送
+PASS 重试配大也不超上限
+PASS 硬上限可收紧到 2 次
+PASS 手机号脱敏
+PASS 短手机号兜底
+PASS 短链不含预约 UUID/手机号/核验码
+PASS 短链签名可校验
+PASS 签名被篡改即失败
+PASS 编码被换即失败
+PASS 缺签名参数即失败
+PASS 缺过期参数即失败
+PASS 过期后即失败
+PASS 缺 MANAGE_LINK_KEY 时签发报错
+PASS 缺 MANAGE_LINK_KEY 时校验报错
+PASS 缺模板 ID 时渲染报错
+PASS 确认短信缺核验码时报错
+PASS 三个模板预览串齐全
+
+OFFLINE SELF-CHECK OK（未连接数据库与网络）

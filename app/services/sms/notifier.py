@@ -1,7 +1,8 @@
 """发送编排：一次尝试一行 visit_notify_log，失败按指数退避重试。
 
-重试语义（可被环境变量覆盖）：首次发送 1 次 + 最多 SMS_MAX_RETRIES 次重试（默认 3），
-第 n 次失败后等待 min(SMS_RETRY_CAP_SECONDS, SMS_RETRY_BASE_SECONDS * 2^(n-1)) 秒。
+重试语义（可被环境变量覆盖）：首次发送 1 次 + 最多 SMS_MAX_RETRIES 次重试（默认 3，
+即最多 4 次发送，另有 SMS_MAX_ATTEMPTS 硬上限），第 n 次失败后等待
+min(SMS_RETRY_CAP_SECONDS, SMS_RETRY_BASE_SECONDS * 2^(n-1)) 秒。
 致命错误（模板非法、号码非法、余额不足等 retryable=False）立即停止，不再浪费配额。
 
 记录写入用独立会话，逐次提交：业务事务回滚也不影响「失败已记录」这一事实。
@@ -20,6 +21,14 @@ from app.models.notify_log import NotifyStatus, VisitNotifyLog
 from app.services.sms.base import SmsError, SmsMessage, SmsProvider
 
 ERROR_MAX_LEN = 500
+
+
+def backoff_delay(settings: Settings, attempt: int) -> float:
+    """第 attempt 次失败后的等待秒数：基数按 2 的幂增长，被上限截断。"""
+    return min(
+        settings.sms_retry_cap_seconds,
+        settings.sms_retry_base_seconds * (2 ** (attempt - 1)),
+    )
 
 
 @dataclass(frozen=True)
@@ -85,10 +94,7 @@ class SmsNotifier:
                 retryable = exc.retryable
                 if attempt >= max_attempts or not retryable:
                     break
-                delay = min(
-                    self.settings.sms_retry_cap_seconds,
-                    self.settings.sms_retry_base_seconds * (2 ** (attempt - 1)),
-                )
+                delay = backoff_delay(self.settings, attempt)
                 delays.append(delay)
                 self._sleep(delay)
             except Exception as exc:  # 适配器自身的意外异常，也如实落库

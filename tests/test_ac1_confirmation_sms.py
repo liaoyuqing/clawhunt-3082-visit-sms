@@ -39,27 +39,70 @@ def test_manage_link_is_short_and_carries_no_booking_uuid(create_booking, provid
     assert body["booking_code"] != tail
 
 
-def test_verify_code_is_hashed_and_encrypted_at_rest(create_booking, session_factory):
+def test_verify_code_is_only_hashed_at_rest(create_booking, session_factory):
+    """库里只有 HMAC 摘要：没有密文列，任何列都拼不出明文核验码。"""
     body = create_booking()
     code = body["verify_code"]
+
+    assert "verify_code_ciphertext" not in Booking.__table__.columns, "核验码密文列已删除"
+
     with session_factory() as session:
         booking = session.execute(
             select(Booking).where(Booking.booking_code == body["booking_code"])
         ).scalar_one()
+        assert not hasattr(booking, "verify_code_ciphertext")
         assert code not in booking.verify_code_digest
-        assert code not in booking.verify_code_ciphertext
         assert len(booking.verify_code_digest) == 64
         assert booking.last_notified_at is not None
+        for column in Booking.__table__.columns:
+            value = getattr(booking, column.name, None)
+            if isinstance(value, str):
+                assert code not in value, f"{column.name} 里出现了核验码明文"
 
 
-def test_result_page_returns_same_verify_code(create_booking, client):
+def test_result_page_does_not_repeat_verify_code(create_booking, client, provider):
+    """明文只在创建响应与短信里出现一次；结果页不再回显。"""
     body = create_booking()
+    assert body["verify_code"] == provider.outbox[0].params["code"]
+
     response = client.get(f"/api/v1/bookings/{body['booking_code']}/result")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["verify_code"] == body["verify_code"]
+    assert payload["verify_code"] is None
+    assert body["verify_code"] not in response.text
     assert payload["contact_phone_masked"] == "138****0001"
     assert payload["notify"] is None
+
+
+def test_reschedule_rotates_verify_code(create_booking, client, provider, session_factory):
+    """改期换新码：旧码作废，短信带新码，库里仍只有新码摘要。"""
+    from datetime import timedelta
+
+    from .conftest import today
+
+    body = create_booking()
+    old_code = body["verify_code"]
+    new_date = (today() + timedelta(days=6)).isoformat()
+
+    response = client.post(
+        f"/api/v1/bookings/{body['booking_code']}/reschedule",
+        json={"visit_date": new_date, "slot_code": "B", "reason": "改期"},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    new_code = payload["verify_code"]
+    assert new_code and len(new_code) == 6 and new_code != old_code
+    assert provider.outbox[-1].params["code"] == new_code, "改期短信带新核验码"
+
+    with session_factory() as session:
+        booking = session.execute(
+            select(Booking).where(Booking.booking_code == body["booking_code"])
+        ).scalar_one()
+        assert new_code not in booking.verify_code_digest
+        assert old_code not in booking.verify_code_digest
+        assert len(booking.verify_code_digest) == 64
+
+    assert client.get(f"/api/v1/bookings/{body['booking_code']}/result").json()["verify_code"] is None
 
 
 def test_sent_attempt_is_recorded_in_visit_notify_log(create_booking, session_factory):

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, Date, DateTime, Index, String, Text
+from sqlalchemy import CheckConstraint, Date, DateTime, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import AuditMixin, Base
@@ -35,9 +35,9 @@ class Booking(AuditMixin, Base):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default=BookingStatus.CONFIRMED.value, server_default="confirmed"
     )
-    # 核验码明文不落库：只存 HMAC 摘要（前台核验用）与密文（结果页回显用）
+    # 核验码明文不落库、也不存密文：库里只有 HMAC-SHA256 摘要（现场核验比对用），
+    # 明文只在创建/改期响应与对应的确认短信里一次性出现，事后无法从库里还原
     verify_code_digest: Mapped[str] = mapped_column(String(64), nullable=False)
-    verify_code_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
     last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     def __repr__(self) -> str:  # 不打印手机号与核验码

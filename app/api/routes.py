@@ -24,7 +24,6 @@ from app.services.booking_service import (
     BookingResult,
     cancel_booking,
     create_booking,
-    decrypt_verify_code,
     get_booking,
     reschedule_booking,
 )
@@ -55,9 +54,8 @@ def _result_payload(
     with_verify_code: bool,
 ) -> BookingResultResponse:
     booking = result.booking
-    verify_code = result.verify_code
-    if with_verify_code and verify_code is None and booking.status == BookingStatus.CONFIRMED.value:
-        verify_code = decrypt_verify_code(settings, booking.verify_code_ciphertext)
+    # 明文核验码只在创建/改期响应里随 BookingResult 一次性带出；库里没有可回显的来源
+    verify_code = result.verify_code if with_verify_code else None
     return BookingResultResponse(
         booking_code=booking.booking_code,
         status=booking.status,

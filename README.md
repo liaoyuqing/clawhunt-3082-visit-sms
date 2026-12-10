@@ -19,7 +19,7 @@ app/
   api/routes.py         预约、结果页、管理短链、运维触发
   models/               bookings / booking_changes / visit_notify_log
   services/
-    booking_service.py  创建、改期、取消 + 核验码摘要与密文
+    booking_service.py  创建、改期、取消 + 核验码摘要（明文不落库）
     reminder.py         到访前一天的批量提醒（幂等）
     manage_link.py      管理短链与手机号脱敏
     sms/base.py         SmsProvider 抽象接口 + SmsError
@@ -32,7 +32,9 @@ alembic/versions/0001_visit_notify.py   三张表 + 索引 + 审计列
 scripts/smoke_check.py      真起 uvicorn 的端到端冒烟
 scripts/migration_check.py  空 schema 上 upgrade→downgrade→upgrade
 scripts/secrets_scan.py     全仓扫描硬编码凭据（AC4 证据）
-tests/                      58 个 pytest 用例，覆盖 4 条验收标准
+scripts/selfcheck_offline.py 离线自检：不连库不联网，校验模板/退避/短链/缺配置报错
+scripts/selftest.sh         一键复跑：起 PG16 容器 → 迁移 → pytest → 销毁容器
+tests/                      62 个 pytest 用例，覆盖 4 条验收标准
 docs/checks/                实跑日志（pytest、迁移、冒烟、扫描）
 ```
 
@@ -78,20 +80,22 @@ pip install -r requirements.txt
 | `DATABASE_URL` | 数据库连接串（含口令，只放本机环境） | 是 |
 | `DB_SCHEMA` | 业务表所在 schema，默认 `visit`；不会写 `public` | 否 |
 | `PUBLIC_BASE_URL` | 对外站点根地址，用于拼管理短链 | 是 |
-| `VERIFY_CODE_KEY` | 核验码摘要与加密用的 Fernet 密钥 | 是 |
+| `VERIFY_CODE_KEY` | 核验码 HMAC-SHA256 摘要用的密钥（明文不落库，也不存密文） | 是 |
+| `MANAGE_LINK_KEY` | 管理短链 HMAC 签名密钥，至少 32 字符；**不会回落到核验码密钥**，缺失时签发与校验都直接报错 | 是 |
+| `MANAGE_LINK_TTL_DAYS` | 管理短链有效期（天），默认 30 | 否 |
 | `ADMIN_TOKEN` | 运维触发接口的请求头口令 | 否 |
 | `SMS_PROVIDER` | `mock` 或 `aliyun`，默认 `mock` | 否 |
 | `SMS_SIGN_NAME` | 短信签名 | 是（发送时） |
 | `SMS_TEMPLATE_BOOKING_CONFIRMED` / `SMS_TEMPLATE_VISIT_REMINDER` / `SMS_TEMPLATE_CANCEL_RECEIPT` | 三个模板 ID | 是（发送时） |
-| `SMS_MAX_RETRIES` | 首次失败后的重试次数，默认 2 | 否 |
-| `SMS_MAX_ATTEMPTS` | 总发送次数硬上限，默认 3，配多大都不会超 | 否 |
+| `SMS_MAX_RETRIES` | 首次失败后的重试次数，默认 3（即最多 4 次发送） | 否 |
+| `SMS_MAX_ATTEMPTS` | 总发送次数硬上限，默认 4；`min(1 + SMS_MAX_RETRIES, SMS_MAX_ATTEMPTS)` | 否 |
 | `SMS_RETRY_BASE_SECONDS` / `SMS_RETRY_CAP_SECONDS` | 退避基数与上限（秒），默认 1 / 8 | 否 |
 | `ALIYUN_SMS_ACCESS_KEY_ID` / `ALIYUN_SMS_ACCESS_KEY_SECRET` | 国内服务商凭据，`SecretStr` 保存，日志与 repr 只显示掩码 | `aliyun` 时必填 |
 | `ALIYUN_SMS_ENDPOINT` | 默认 `https://dysmsapi.aliyuncs.com/`，适配器会拒绝非国内域名 | 否 |
 | `ALIYUN_SMS_REGION_ID` | 默认 `cn-hangzhou` | 否 |
 | `ENABLE_SCHEDULER` | 是否启动进程内 18:00 定时器，默认关闭（生产用 cron） | 否 |
 
-重试口径：需求写「最多重试 3 次」，实现取更严格的一侧——默认首次 1 次 + 重试 2 次，共最多 3 次发送；`SMS_MAX_ATTEMPTS` 再兜一层硬上限（默认 3），即使把 `SMS_MAX_RETRIES` 配到 99，同一预约失败也最多发 3 条短信。退避 1s → 2s（受上限截断）。
+重试口径：按需求字面「失败按指数退避重试 3 次」——首次 1 次 + 最多重试 3 次 = **同一预约最多 4 次发送**；`SMS_MAX_ATTEMPTS`（默认 4）再兜一层硬上限，即使把 `SMS_MAX_RETRIES` 配到 99，也仍是最多 4 次。退避依次 1s → 2s → 4s（受 `SMS_RETRY_CAP_SECONDS` 截断）。每一次失败尝试都会在 `visit_notify_log` 里留一行 `failed` 记录（`attempt` 从 1 递增、带错误码与原因）。
 不可重试的错误（模板非法、号码非法、余额不足等）一次即止。
 
 ## 数据库迁移
@@ -112,7 +116,28 @@ python -m uvicorn app.main:app --host <内网或回环地址> --port 8082
 python scripts/smoke_check.py     # 自动挑端口起服务，走完整 HTTP 主链路
 ```
 
-冒烟脚本覆盖：健康检查 → 创建预约（mock 通道）→ 结果页取核验码 → 管理短链 → 取消回执 → 手动触发放提醒（dry-run）。
+冒烟脚本覆盖：健康检查 → 创建预约（mock 通道，响应里一次性拿到 6 位核验码）→ 结果页确认**不回显**核验码
+→ 管理短链（带签名参数）→ 取消回执 → 手动触发放提醒（dry-run）。
+
+### 一条命令复跑（Docker 可用时）
+
+```bash
+POSTGRES_PASSWORD=*** bash scripts/selftest.sh
+```
+
+脚本会起一个一次性 `postgres:16` 容器、等它可连接、跑 `alembic upgrade head`、跑 `pytest -q`，
+退出时（含失败）用 `docker compose down -v` 删掉容器与数据卷；口令只在该进程环境里，不写盘、不回显。
+没有 Docker 时用上面的方式 B 准备 PG16，再按「数据库迁移」「测试」两节手动跑。
+
+### 不连库也能先跑的自检
+
+```bash
+python scripts/selfcheck_offline.py   # 28 项检查，逐项打印 PASS，失败退出 1
+```
+
+只校验纯函数与配置口径：三个模板渲染出的日期/时段/核验码/管理短链、取消回执、退避序列 1/2/4 与上限、
+手机号脱敏、短链签名与过期/篡改/缺参、缺 `MANAGE_LINK_KEY` 与缺模板 ID 时是否报错、发送次数上限。
+不需要数据库、不需要网络，适合在评审机器上快速确认「发什么、退避多久、缺配置会不会静默降级」。
 
 ## 定时提醒怎么被触发
 
@@ -141,23 +166,24 @@ curl -X POST <服务地址>/api/v1/admin/reminders/run -H "X-Admin-Token: <口�
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| `POST /api/v1/bookings` | 创建预约并发送确认短信，响应带核验码（结果页） |
-| `GET /api/v1/bookings/{booking_code}/result` | 结果页：回显核验码（仅 confirmed） |
-| `POST /api/v1/bookings/{booking_code}/reschedule` | 改期并重发确认短信 |
+| `POST /api/v1/bookings` | 创建预约并发送确认短信；响应里**一次性**带 6 位核验码（与短信同码） |
+| `GET /api/v1/bookings/{booking_code}/result` | 结果页：展示预约信息，`verify_code` 恒为 `null`（库里没有可回显的明文） |
+| `POST /api/v1/bookings/{booking_code}/reschedule` | 改期、轮换核验码并重发确认短信（响应带新码，旧码立即失效） |
 | `POST /api/v1/bookings/{booking_code}/cancel` | 取消并发取消回执 |
 | `GET /api/v1/bookings` | 列表（脱敏手机号，不含核验码） |
 | `GET /m/{manage_code}` | 短信里的管理短链落地页 |
 | `POST /api/v1/admin/reminders/run` | 运维触发批量提醒（需 `X-Admin-Token`） |
 | `GET /healthz` | 健康检查（含当前通道名） |
 
-核验码的存放：库里只有 HMAC-SHA256 摘要与 Fernet 密文，明文只在确认/改期短信与结果页响应里出现；
-取消后结果页不再回显。
+核验码的存放：库里只有 HMAC-SHA256 摘要，**没有明文也没有密文列**；明文只出现在两个地方——创建/改期的
+HTTP 响应（一次性）与对应的确认短信，之后任何接口都无法再取回。改期会轮换核验码并更新摘要，旧码立即失效；
+取消回执不带核验码。
 
 ## 测试
 
 ```bash
-python -m pytest -q          # 58 passed
-python -m pytest -rA         # 逐条用例结果
+python -m pytest -q          # 62 passed
+python -m pytest -rA         # 逐条用例结果（PASSED/FAILED 明细）
 ```
 
 测试连真实 PostgreSQL 16：`tests/conftest.py` 从环境变量 `TEST_DATABASE_URL`（或本机 `.env.test`）取连接串，
@@ -168,11 +194,15 @@ python -m pytest -rA         # 逐条用例结果
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 全量用例 | `python -m pytest -q` | 58 passed in 60.67s |
-| 逐条结果 | `python -m pytest -rA` | 58 PASSED，0 FAILED |
+| 全量用例 | `python -m pytest -q` | 62 passed in 93.30s |
+| 逐条结果 | `python -m pytest -rA` | 62 PASSED，0 FAILED |
 | 迁移循环 | `python scripts/migration_check.py` | upgrade / downgrade / upgrade 全部 EXIT=0，public 无表 |
-| 端到端冒烟 | `python scripts/smoke_check.py` | SMOKE OK |
-| 凭据扫描 | `python scripts/secrets_scan.py` | 45 个文件，0 命中 |
+| 端到端冒烟 | `python scripts/smoke_check.py` | SMOKE OK（创建带码、结果页为 null、短链带签名） |
+| 离线自检 | `python scripts/selfcheck_offline.py` | 28 项全 PASS |
+| 凭据扫描 | `python scripts/secrets_scan.py` | 54 个文件，0 命中 |
+
+重试相关用例（`tests/test_ac2_retry_logging.py`）固定断言：4 次发送、`visit_notify_log` 里
+`attempt=1..4` 四行 `failed`、退避 `[1.0, 2.0, 4.0]`；成功用例仍只发 1 条。
 
 ## 与其他工单的对接点（本单用桩数据演示）
 
@@ -186,7 +216,8 @@ python -m pytest -rA         # 逐条用例结果
 ## 边界与已知限制
 
 - 同一时段不校验容量与并发抢位（需求未提），如需限流在 `create_booking` 上加唯一约束与排队。
-- 管理短链没有过期时间与鉴权，只靠 8 位随机编码不可枚举；上线前建议加签名或有效期。
+- 管理短链带 HMAC 签名与有效期（默认 30 天），缺参数、改编码、改过期时间、过期后一律 404；签名密钥
+  必须单独配置（`MANAGE_LINK_KEY`），缺失时直接报错而不是退回核验码密钥。
 - 提醒按「到访日期 = 明天」筛选，跨时区部署需保证 `APP_TIMEZONE` 与场馆所在地一致。
 - mock 通道只在进程内留档，重启即丢；线上必须切 `aliyun` 并配置真实模板。
 - 失败重试不跨进程持久化：进程在重试中途退出会留下 `pending` 行，需靠运维命令重跑（`pending` 不参与幂等判定）。

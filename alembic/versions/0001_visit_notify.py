@@ -49,7 +49,6 @@ def upgrade() -> None:
         sa.Column("slot_label", sa.String(length=32), nullable=False),
         sa.Column("status", sa.String(length=16), server_default="confirmed", nullable=False),
         sa.Column("verify_code_digest", sa.String(length=64), nullable=False),
-        sa.Column("verify_code_ciphertext", sa.Text(), nullable=False),
         sa.Column("last_notified_at", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_bookings"),
         sa.UniqueConstraint("booking_code", name="uq_bookings_booking_code"),

@@ -25,11 +25,10 @@ class Settings(BaseSettings):
 
     # 对外站点与短链
     public_base_url: str = ""
-    manage_link_secret: str = ""
 
-    # 核验码：落库只存摘要与密文，密钥来自环境
+    # 核验码：明文不落库，只存 HMAC 摘要（校验用），密钥来自环境
     verify_code_key: str = ""
-    # 管理短链的 HMAC 签名密钥与有效期；留空时回落到 verify_code_key
+    # 管理短链的 HMAC 签名密钥与有效期；必填，绝不回落到核验码密钥
     manage_link_key: str = ""
     manage_link_ttl_days: int = 30
 
@@ -42,10 +41,10 @@ class Settings(BaseSettings):
     sms_template_booking_confirmed: str = ""
     sms_template_visit_reminder: str = ""
     sms_template_cancel_receipt: str = ""
-    # 失败后最多再试几次；默认 2 次，硬上限由 sms_max_attempts 兜底
-    sms_max_retries: int = 2
-    # 总发送次数硬上限：无论重试配置多大，同一预约最多发 3 条短信
-    sms_max_attempts: int = 3
+    # 首次失败后最多再试几次；默认 3 次，即最多 4 次发送
+    sms_max_retries: int = 3
+    # 总发送次数硬上限：min(1 + SMS_MAX_RETRIES, SMS_MAX_ATTEMPTS)，默认 4
+    sms_max_attempts: int = 4
     sms_retry_base_seconds: float = 1.0
     sms_retry_cap_seconds: float = 8.0
 
@@ -64,16 +63,18 @@ class Settings(BaseSettings):
 
     @property
     def max_attempts(self) -> int:
-        """总尝试次数 = min(首次 1 次 + 重试次数, sms_max_attempts 硬上限)。
+        """总发送次数 = min(首次 1 次 + 重试次数, sms_max_attempts 硬上限)。
 
-        默认最多重试 2 次，即最多发送 3 次；即使把 SMS_MAX_RETRIES 配大，
-        也不会超过 SMS_MAX_ATTEMPTS（默认 3），避免失败时刷出更多短信。
+        默认首次 1 次 + 最多重试 3 次 = 最多 4 次发送；即使把 SMS_MAX_RETRIES 配大，
+        也不会超过 SMS_MAX_ATTEMPTS（默认 4）。
         """
         return min(1 + max(0, self.sms_max_retries), max(1, self.sms_max_attempts))
 
     @property
     def manage_signing_key(self) -> str:
-        return self.manage_link_key or self.verify_code_key
+        """管理短链签名密钥：未配置直接报错，绝不静默回落到核验码密钥。"""
+        self.require("manage_link_key")
+        return self.manage_link_key
 
     @property
     def aliyun_key_id(self) -> str:

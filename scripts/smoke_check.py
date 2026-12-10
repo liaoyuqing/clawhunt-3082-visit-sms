@@ -1,6 +1,7 @@
 """端到端冒烟：真起一个 uvicorn 进程，走 HTTP 把主链路跑一遍。
 
-覆盖：健康检查 → 创建预约（mock 通道）→ 结果页取核验码 → 管理短链 → 取消回执
+覆盖：健康检查 → 创建预约（mock 通道，响应一次性带核验码）→ 结果页确认不回显核验码
+→ 管理短链 → 取消回执
 → 运维触发放提醒（dry-run）。失败即非零退出，输出可存档为验收日志。
 """
 from __future__ import annotations
@@ -87,10 +88,12 @@ def main() -> int:
             "verify_code_len": len(booking["verify_code"] or ""),
         }, ensure_ascii=False))
 
+        assert booking["verify_code"] and len(booking["verify_code"]) == 6, "创建响应应一次性带 6 位核验码"
         result_page = httpx.get(f"{base}/api/v1/bookings/{booking['booking_code']}/result", timeout=10.0)
         result_page.raise_for_status()
-        assert result_page.json()["verify_code"] == booking["verify_code"]
-        print("result_page: verify_code 回显一致")
+        assert result_page.json()["verify_code"] is None, "结果页不回显核验码"
+        assert booking["verify_code"] not in result_page.text, "结果页正文不含核验码明文"
+        print("result_page: 不回显核验码（明文只在创建响应与短信里）")
 
         # 短链域名是部署环境的对外域名，冒烟时改打本进程的同一路径
         manage_url = urlparse(booking["manage_url"])

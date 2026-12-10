@@ -8,7 +8,6 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -48,11 +47,6 @@ class BookingResult:
     outcome: NotifyOutcome | None
 
 
-def _fernet(settings: Settings) -> Fernet:
-    settings.require("verify_code_key")
-    return Fernet(settings.verify_code_key.encode("utf-8"))
-
-
 def issue_verify_code() -> str:
     """6 位数字核验码（secrets，不用 random）。"""
     return f"{secrets.randbelow(900000) + 100000}"
@@ -63,17 +57,6 @@ def digest_verify_code(settings: Settings, code: str) -> str:
     return hmac.new(
         settings.verify_code_key.encode("utf-8"), code.encode("utf-8"), hashlib.sha256
     ).hexdigest()
-
-
-def encrypt_verify_code(settings: Settings, code: str) -> str:
-    return _fernet(settings).encrypt(code.encode("utf-8")).decode("ascii")
-
-
-def decrypt_verify_code(settings: Settings, ciphertext: str) -> str | None:
-    try:
-        return _fernet(settings).decrypt(ciphertext.encode("ascii")).decode("utf-8")
-    except (InvalidToken, ValueError):
-        return None
 
 
 def _today(settings: Settings) -> date:
@@ -156,7 +139,6 @@ def create_booking(
         slot_label=slot_label,
         status=BookingStatus.CONFIRMED.value,
         verify_code_digest=digest_verify_code(settings, verify_code),
-        verify_code_ciphertext=encrypt_verify_code(settings, verify_code),
         created_by=actor,
     )
     session.add(booking)
@@ -210,9 +192,12 @@ def reschedule_booking(
         raise BookingError("booking_unchanged", "新时段与当前时段相同", 409)
 
     from_date, from_slot = booking.visit_date, booking.slot_label
+    # 改期同时轮换核验码：旧码在改期后立即失效，库里只留新码的摘要
+    verify_code = issue_verify_code()
     booking.visit_date = visit_date
     booking.slot_code = slot_code.upper()
     booking.slot_label = slot_label
+    booking.verify_code_digest = digest_verify_code(settings, verify_code)
     session.add(
         BookingChange(
             booking_id=booking.id,
@@ -229,7 +214,6 @@ def reschedule_booking(
     )
     session.commit()
 
-    verify_code = decrypt_verify_code(settings, booking.verify_code_ciphertext)
     message = build_message(settings, booking, TEMPLATE_BOOKING_CONFIRMED, verify_code=verify_code)
     outcome = notifier.send(
         booking_id=booking.id,
@@ -242,7 +226,7 @@ def reschedule_booking(
     if outcome.sent:
         booking.last_notified_at = datetime.now(settings.tz)
         session.commit()
-    return BookingResult(booking=booking, verify_code=None, outcome=outcome)
+    return BookingResult(booking=booking, verify_code=verify_code, outcome=outcome)
 
 
 def cancel_booking(

@@ -1,7 +1,7 @@
 """测试夹具：真实 PostgreSQL 16（独立库 + 独立 schema），每个用例前清空三张业务表。
 
 数据库连接串只从环境变量 TEST_DATABASE_URL（或本地 .env.test，已被 .gitignore 忽略）读取，
-仓库里不保存任何连接串与口令；测试用 Fernet 密钥由固定串在运行时派生。
+仓库里不保存任何连接串与口令；测试用的核验码摘要密钥与短链签名密钥由固定串在运行时派生。
 """
 from __future__ import annotations
 
@@ -49,10 +49,15 @@ os.environ.setdefault("SMS_TEMPLATE_CANCEL_RECEIPT", "SMS_000000003")
 os.environ.setdefault("ADMIN_TOKEN", "test-admin-token")
 os.environ.setdefault("SMS_RETRY_BASE_SECONDS", "1")
 os.environ.setdefault("SMS_RETRY_CAP_SECONDS", "8")
-os.environ.setdefault("SMS_MAX_RETRIES", "2")
+os.environ.setdefault("SMS_MAX_RETRIES", "3")
+os.environ.setdefault("SMS_MAX_ATTEMPTS", "4")
 os.environ.setdefault(
     "VERIFY_CODE_KEY",
     base64.urlsafe_b64encode(hashlib.sha256(b"visit-notify-tests-only").digest()).decode("ascii"),
+)
+os.environ.setdefault(
+    "MANAGE_LINK_KEY",
+    base64.urlsafe_b64encode(hashlib.sha256(b"visit-notify-manage-link-tests").digest()).decode("ascii"),
 )
 
 ORG_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
