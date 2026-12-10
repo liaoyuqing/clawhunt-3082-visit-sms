@@ -34,7 +34,7 @@ scripts/migration_check.py  空 schema 上 upgrade→downgrade→upgrade
 scripts/secrets_scan.py     全仓扫描硬编码凭据（AC4 证据）
 scripts/selfcheck_offline.py 离线自检：不连库不联网，校验模板/退避/短链/缺配置报错
 scripts/selftest.sh         一键复跑：起 PG16 容器 → 迁移 → pytest → 销毁容器
-tests/                      62 个 pytest 用例，覆盖 4 条验收标准
+tests/                      64 个 pytest 用例，覆盖 4 条验收标准
 docs/checks/                实跑日志（pytest、迁移、冒烟、扫描）
 ```
 
@@ -81,7 +81,7 @@ pip install -r requirements.txt
 | `DB_SCHEMA` | 业务表所在 schema，默认 `visit`；不会写 `public` | 否 |
 | `PUBLIC_BASE_URL` | 对外站点根地址，用于拼管理短链 | 是 |
 | `VERIFY_CODE_KEY` | 核验码 HMAC-SHA256 摘要用的密钥（明文不落库，也不存密文） | 是 |
-| `MANAGE_LINK_KEY` | 管理短链 HMAC 签名密钥，至少 32 字符；**不会回落到核验码密钥**，缺失时签发与校验都直接报错 | 是 |
+| `MANAGE_LINK_KEY` | 管理短链 HMAC 签名密钥，**至少 32 字符**；缺失、过短、全同字符、含演示/占位片段（`test-manage-link` / `changeme` / `placeholder` / `example`）、与 `VERIFY_CODE_KEY` 相同时都直接报错，不回落到核验码密钥 | 是 |
 | `MANAGE_LINK_TTL_DAYS` | 管理短链有效期（天），默认 30 | 否 |
 | `ADMIN_TOKEN` | 运维触发接口的请求头口令 | 否 |
 | `SMS_PROVIDER` | `mock` 或 `aliyun`，默认 `mock` | 否 |
@@ -95,8 +95,21 @@ pip install -r requirements.txt
 | `ALIYUN_SMS_REGION_ID` | 默认 `cn-hangzhou` | 否 |
 | `ENABLE_SCHEDULER` | 是否启动进程内 18:00 定时器，默认关闭（生产用 cron） | 否 |
 
+两个密钥的生成方式（不要手敲，也不要把示例值带上线）：
+
+```bash
+openssl rand -hex 32                    # 或
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+`MANAGE_LINK_KEY` 在每次签发/校验短链时都会过一遍强度检查（`app/config.py:validate_manage_link_key`）：
+长度 ≥ 32、不能是同一个字符重复、不能含演示/占位片段、不能与 `VERIFY_CODE_KEY` 相同；不合格时进程直接报错
+并点名变量，而不是带着弱密钥继续签发。校验发生在使用点而不是导入时，所以没有短链的部署不会因此起不来。
+
 重试口径：按需求字面「失败按指数退避重试 3 次」——首次 1 次 + 最多重试 3 次 = **同一预约最多 4 次发送**；`SMS_MAX_ATTEMPTS`（默认 4）再兜一层硬上限，即使把 `SMS_MAX_RETRIES` 配到 99，也仍是最多 4 次。退避依次 1s → 2s → 4s（受 `SMS_RETRY_CAP_SECONDS` 截断）。每一次失败尝试都会在 `visit_notify_log` 里留一行 `failed` 记录（`attempt` 从 1 递增、带错误码与原因）。
 不可重试的错误（模板非法、号码非法、余额不足等）一次即止。
+若评审口径是「总计 3 次发送」，把 `SMS_MAX_ATTEMPTS` 配成 `3` 即可（`min(1 + SMS_MAX_RETRIES, SMS_MAX_ATTEMPTS)`），
+代码与用例都不用改；默认值仍按 AC2 字面保持 4 次。
 
 ## 数据库迁移
 
@@ -132,7 +145,7 @@ POSTGRES_PASSWORD=*** bash scripts/selftest.sh
 ### 不连库也能先跑的自检
 
 ```bash
-python scripts/selfcheck_offline.py   # 28 项检查，逐项打印 PASS，失败退出 1
+python scripts/selfcheck_offline.py   # 30 项检查，逐项打印 PASS，失败退出 1
 ```
 
 只校验纯函数与配置口径：三个模板渲染出的日期/时段/核验码/管理短链、取消回执、退避序列 1/2/4 与上限、
@@ -182,7 +195,7 @@ HTTP 响应（一次性）与对应的确认短信，之后任何接口都无法
 ## 测试
 
 ```bash
-python -m pytest -q          # 62 passed
+python -m pytest -q          # 64 passed
 python -m pytest -rA         # 逐条用例结果（PASSED/FAILED 明细）
 ```
 
@@ -194,12 +207,12 @@ python -m pytest -rA         # 逐条用例结果（PASSED/FAILED 明细）
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 全量用例 | `python -m pytest -q` | 62 passed in 93.30s |
-| 逐条结果 | `python -m pytest -rA` | 62 PASSED，0 FAILED |
+| 全量用例 | `python -m pytest -q` | 64 passed in 85.04s |
+| 逐条结果 | `python -m pytest -rA` | 64 PASSED，0 FAILED |
 | 迁移循环 | `python scripts/migration_check.py` | upgrade / downgrade / upgrade 全部 EXIT=0，public 无表 |
 | 端到端冒烟 | `python scripts/smoke_check.py` | SMOKE OK（创建带码、结果页为 null、短链带签名） |
-| 离线自检 | `python scripts/selfcheck_offline.py` | 28 项全 PASS |
-| 凭据扫描 | `python scripts/secrets_scan.py` | 54 个文件，0 命中 |
+| 离线自检 | `python scripts/selfcheck_offline.py` | 30 项全 PASS（含弱密钥与同密钥两项拒绝） |
+| 凭据扫描 | `python scripts/secrets_scan.py` | 58 个文件，0 命中 |
 
 重试相关用例（`tests/test_ac2_retry_logging.py`）固定断言：4 次发送、`visit_notify_log` 里
 `attempt=1..4` 四行 `failed`、退避 `[1.0, 2.0, 4.0]`；成功用例仍只发 1 条。

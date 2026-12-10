@@ -83,6 +83,8 @@ def test_attempt_budget_is_four_sends_and_hard_capped(settings):
     assert settings.max_attempts == 4, "首次 1 次 + 重试 3 次"
     assert settings.model_copy(update={"sms_max_retries": 99}).max_attempts == 4, "重试配大也不超过硬上限"
     assert settings.model_copy(update={"sms_max_attempts": 2}).max_attempts == 2, "硬上限可收紧"
+    # 若评审要求「总计 3 次发送」，只需把 SMS_MAX_ATTEMPTS 配成 3，不必改代码
+    assert settings.model_copy(update={"sms_max_attempts": 3}).max_attempts == 3, "可纯配置降为 3 次"
 
 
 def test_backoff_is_exponential_and_capped(

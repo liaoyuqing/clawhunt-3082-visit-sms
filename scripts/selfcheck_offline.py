@@ -132,6 +132,22 @@ def main() -> int:
     else:
         check("缺 MANAGE_LINK_KEY 时校验报错", False, "没有报错，疑似回落到别的密钥")
 
+    weak = settings.model_copy(update={"manage_link_key": "changeme" * 5})
+    try:
+        build_manage_url(weak, row)
+    except RuntimeError as exc:
+        check("弱 MANAGE_LINK_KEY 被拒绝", "MANAGE_LINK_KEY" in str(exc), str(exc))
+    else:
+        check("弱 MANAGE_LINK_KEY 被拒绝", False, "占位片段密钥也被接受")
+
+    same = settings.model_copy(update={"manage_link_key": settings.verify_code_key})
+    try:
+        build_manage_url(same, row)
+    except RuntimeError as exc:
+        check("与核验码密钥相同被拒绝", "VERIFY_CODE_KEY" in str(exc), str(exc))
+    else:
+        check("与核验码密钥相同被拒绝", False, "两处复用同一把密钥也被接受")
+
     no_template = settings.model_copy(update={"sms_template_visit_reminder": ""})
     try:
         build_message(no_template, row, TEMPLATE_VISIT_REMINDER)

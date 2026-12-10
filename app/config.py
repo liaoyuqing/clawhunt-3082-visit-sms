@@ -11,6 +11,32 @@ from zoneinfo import ZoneInfo
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# 短链签名密钥的最小长度与黑名单片段：宁可启动失败，也不接受可猜或随仓库走的弱密钥
+MANAGE_LINK_KEY_MIN_LENGTH = 32
+MANAGE_LINK_KEY_BANNED_FRAGMENTS = ("test-manage-link", "changeme", "placeholder", "example")
+
+
+def validate_manage_link_key(value: str, verify_code_key: str = "") -> str:
+    """校验 MANAGE_LINK_KEY 的强度，不合格就报错并点名变量。
+
+    拒绝：长度不足 32、全同字符、含演示/占位片段、与 VERIFY_CODE_KEY 相同。
+    """
+    key = (value or "").strip()
+    if len(key) < MANAGE_LINK_KEY_MIN_LENGTH:
+        raise RuntimeError(
+            f"MANAGE_LINK_KEY 长度必须 >= {MANAGE_LINK_KEY_MIN_LENGTH} 字符，"
+            "可用 openssl rand -hex 32 或 python -c \"import secrets;print(secrets.token_hex(32))\" 生成"
+        )
+    if len(set(key)) == 1:
+        raise RuntimeError("MANAGE_LINK_KEY 不能是同一个字符重复，请改用随机值（openssl rand -hex 32）")
+    lowered = key.lower()
+    for fragment in MANAGE_LINK_KEY_BANNED_FRAGMENTS:
+        if fragment in lowered:
+            raise RuntimeError(f"MANAGE_LINK_KEY 含有演示/占位片段 '{fragment}'，请改用随机值（openssl rand -hex 32）")
+    if verify_code_key and key == verify_code_key.strip():
+        raise RuntimeError("MANAGE_LINK_KEY 不能与 VERIFY_CODE_KEY 相同，请为短链签名单独生成一个密钥")
+    return key
+
 
 class Settings(BaseSettings):
     """环境变量映射（大小写不敏感）。"""
@@ -72,9 +98,9 @@ class Settings(BaseSettings):
 
     @property
     def manage_signing_key(self) -> str:
-        """管理短链签名密钥：未配置直接报错，绝不静默回落到核验码密钥。"""
+        """管理短链签名密钥：必须单独配置且满足强度要求，不回落到核验码密钥。"""
         self.require("manage_link_key")
-        return self.manage_link_key
+        return validate_manage_link_key(self.manage_link_key, self.verify_code_key)
 
     @property
     def aliyun_key_id(self) -> str:
