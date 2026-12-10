@@ -49,7 +49,7 @@ os.environ.setdefault("SMS_TEMPLATE_CANCEL_RECEIPT", "SMS_000000003")
 os.environ.setdefault("ADMIN_TOKEN", "test-admin-token")
 os.environ.setdefault("SMS_RETRY_BASE_SECONDS", "1")
 os.environ.setdefault("SMS_RETRY_CAP_SECONDS", "8")
-os.environ.setdefault("SMS_MAX_RETRIES", "3")
+os.environ.setdefault("SMS_MAX_RETRIES", "2")
 os.environ.setdefault(
     "VERIFY_CODE_KEY",
     base64.urlsafe_b64encode(hashlib.sha256(b"visit-notify-tests-only").digest()).decode("ascii"),

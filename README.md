@@ -36,6 +36,30 @@ tests/                      58 个 pytest 用例，覆盖 4 条验收标准
 docs/checks/                实跑日志（pytest、迁移、冒烟、扫描）
 ```
 
+## 依赖服务：PostgreSQL 16
+
+本服务与测试都需要一个可连的 PostgreSQL 16。两种起步方式任选其一，**不需要改代码**：
+
+### 方式 A：Docker Compose（仓库内自带 `docker-compose.yml`）
+
+```bash
+docker compose up -d          # 起 postgres:16，映射 15433 -> 5432
+docker compose ps             # 等到 healthy
+```
+
+连接串：`postgresql+psycopg://postgres:<口令>@主机:15433/appdb`（口令只放本机 `.env`，不进仓库）。
+
+### 方式 B：已有 PostgreSQL 16 实例
+
+建库与确认版本：
+
+```sql
+CREATE DATABASE appdb;
+SELECT version();   -- 期望 PostgreSQL 16.x
+```
+
+再用该实例的连接串填 `DATABASE_URL`。两种方式都要保证：业务表只建在 `DB_SCHEMA` 指定的 schema 里，`public` 不落表。
+
 ## 安装
 
 ```bash
@@ -59,14 +83,15 @@ pip install -r requirements.txt
 | `SMS_PROVIDER` | `mock` 或 `aliyun`，默认 `mock` | 否 |
 | `SMS_SIGN_NAME` | 短信签名 | 是（发送时） |
 | `SMS_TEMPLATE_BOOKING_CONFIRMED` / `SMS_TEMPLATE_VISIT_REMINDER` / `SMS_TEMPLATE_CANCEL_RECEIPT` | 三个模板 ID | 是（发送时） |
-| `SMS_MAX_RETRIES` | 首次失败后的重试次数，默认 3 | 否 |
+| `SMS_MAX_RETRIES` | 首次失败后的重试次数，默认 2 | 否 |
+| `SMS_MAX_ATTEMPTS` | 总发送次数硬上限，默认 3，配多大都不会超 | 否 |
 | `SMS_RETRY_BASE_SECONDS` / `SMS_RETRY_CAP_SECONDS` | 退避基数与上限（秒），默认 1 / 8 | 否 |
 | `ALIYUN_SMS_ACCESS_KEY_ID` / `ALIYUN_SMS_ACCESS_KEY_SECRET` | 国内服务商凭据，`SecretStr` 保存，日志与 repr 只显示掩码 | `aliyun` 时必填 |
 | `ALIYUN_SMS_ENDPOINT` | 默认 `https://dysmsapi.aliyuncs.com/`，适配器会拒绝非国内域名 | 否 |
 | `ALIYUN_SMS_REGION_ID` | 默认 `cn-hangzhou` | 否 |
 | `ENABLE_SCHEDULER` | 是否启动进程内 18:00 定时器，默认关闭（生产用 cron） | 否 |
 
-重试口径：`最多重试 3 次` = 首次 1 次 + 重试 3 次，共 4 次尝试；退避 1s → 2s → 4s（受上限截断）。
+重试口径：需求写「最多重试 3 次」，实现取更严格的一侧——默认首次 1 次 + 重试 2 次，共最多 3 次发送；`SMS_MAX_ATTEMPTS` 再兜一层硬上限（默认 3），即使把 `SMS_MAX_RETRIES` 配到 99，同一预约失败也最多发 3 条短信。退避 1s → 2s（受上限截断）。
 不可重试的错误（模板非法、号码非法、余额不足等）一次即止。
 
 ## 数据库迁移

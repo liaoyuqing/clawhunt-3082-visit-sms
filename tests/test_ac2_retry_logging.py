@@ -20,25 +20,25 @@ def _failed_logs(session_factory):
         )
 
 
-def test_retry_three_times_then_give_up_and_log_every_error(
+def test_retries_are_capped_at_three_sends_and_every_error_is_logged(
     create_booking, provider, delays, session_factory
 ):
-    provider.plan_failures([SmsError("gateway 500", code="HTTP_5XX", retryable=True) for _ in range(4)])
+    provider.plan_failures([SmsError("gateway 500", code="HTTP_5XX", retryable=True) for _ in range(10)])
 
     body = create_booking()
 
-    assert len(provider.attempts) == 4, "首次 1 次 + 重试 3 次 = 4 次尝试"
-    assert delays == [1.0, 2.0, 4.0], "退避按 1s / 2s / 4s 递增"
+    assert len(provider.attempts) == 3, "默认最多再重试 2 次，即总发送 3 次（硬上限 3）"
+    assert delays == [1.0, 2.0], "退避按 1s / 2s 递增"
 
     rows = _failed_logs(session_factory)
-    assert [row.attempt for row in rows] == [1, 2, 3, 4]
+    assert [row.attempt for row in rows] == [1, 2, 3]
     assert all(row.status == "failed" for row in rows)
     assert all(row.error_message and "HTTP_5XX" in row.error_message for row in rows)
     assert all(row.provider_msg_id is None for row in rows)
 
     assert body["notify"]["sent"] is False
-    assert body["notify"]["attempts"] == 4
-    assert len(body["notify"]["errors"]) == 4
+    assert body["notify"]["attempts"] == 3
+    assert len(body["notify"]["errors"]) == 3
 
 
 def test_success_on_third_attempt_leaves_two_failure_rows(
@@ -76,16 +76,17 @@ def test_fatal_error_does_not_retry(create_booking, provider, delays, session_fa
     assert body["notify"]["sent"] is False
 
 
-def test_max_retries_setting_is_three_retries_after_first_attempt(settings):
-    assert settings.sms_max_retries == 3
-    assert settings.max_attempts == 4
+def test_attempt_budget_is_three_sends_and_hard_capped(settings):
+    assert settings.sms_max_retries == 2
+    assert settings.max_attempts == 3
+    assert settings.model_copy(update={"sms_max_retries": 99}).max_attempts == 3, "重试配大也不超过硬上限"
 
 
 def test_backoff_is_exponential_and_capped(
     create_booking, session_factory, settings
 ):
     body = create_booking()
-    tuned = settings.model_copy(update={"sms_retry_cap_seconds": 3.0})
+    tuned = settings.model_copy(update={"sms_retry_cap_seconds": 1.5})
     provider = MockSmsProvider(fail_plan=[SmsError("boom", code="HTTP_5XX", retryable=True)] * 10)
     delays: list[float] = []
     notifier = SmsNotifier(session_factory, provider, tuned, sleep=delays.append)
@@ -102,8 +103,8 @@ def test_backoff_is_exponential_and_capped(
         )
 
     assert outcome.sent is False
-    assert outcome.attempts == 4
-    assert delays == [1.0, 2.0, 3.0], "第三次退避被上限截断"
+    assert outcome.attempts == 3
+    assert delays == [1.0, 1.5], "第二次退避被上限截断"
 
 
 def test_error_rows_never_store_template_params(create_booking, provider, session_factory):
