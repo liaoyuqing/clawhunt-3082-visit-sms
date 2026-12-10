@@ -93,8 +93,8 @@ def main() -> int:
         print("result_page: verify_code 回显一致")
 
         # 短链域名是部署环境的对外域名，冒烟时改打本进程的同一路径
-        manage_path = urlparse(booking["manage_url"]).path
-        manage = httpx.get(f"{base}{manage_path}", timeout=10.0)
+        manage_url = urlparse(booking["manage_url"])
+        manage = httpx.get(f"{base}{manage_url.path}?{manage_url.query}", timeout=10.0)
         manage.raise_for_status()
         print("manage_page:", json.dumps(manage.json(), ensure_ascii=False))
 

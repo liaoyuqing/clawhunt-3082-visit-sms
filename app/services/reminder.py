@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -51,12 +51,36 @@ def select_due_booking_ids(session: Session, target_date: date) -> list[uuid.UUI
     return list(session.execute(stmt).scalars().all())
 
 
-def _already_sent(session: Session, dedupe_key: str) -> bool:
+def _already_claimed(session: Session, dedupe_key: str) -> bool:
+    """已成功或正在发送都算已占用，避免崩溃留下的 pending 行被再发一次。"""
     stmt = select(VisitNotifyLog.id).where(
         VisitNotifyLog.dedupe_key == dedupe_key,
-        VisitNotifyLog.status == NotifyStatus.SENT.value,
+        VisitNotifyLog.status.in_((NotifyStatus.SENT.value, NotifyStatus.PENDING.value)),
     )
     return session.execute(stmt).first() is not None
+
+
+def reset_stale_pending(
+    session_factory: sessionmaker[Session], older_than_minutes: int = 30
+) -> int:
+    """把超时未收尾的 pending 行标记为 failed，交由运维决定是否重跑。"""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(1, older_than_minutes))
+    with session_factory() as session:
+        rows = (
+            session.execute(
+                select(VisitNotifyLog).where(
+                    VisitNotifyLog.status == NotifyStatus.PENDING.value,
+                    VisitNotifyLog.created_at < cutoff,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            row.status = NotifyStatus.FAILED.value
+            row.error_message = "stale_pending_reset"
+        session.commit()
+        return len(rows)
 
 
 def run_due_reminders(
@@ -94,9 +118,9 @@ def run_due_reminders(
                 continue
 
             key = dedupe_key_for(booking.id, booking.visit_date)
-            if _already_sent(session, key):
+            if _already_claimed(session, key):
                 result.skipped += 1
-                result.items.append({"booking_code": booking.booking_code, "result": "skipped", "reason": "already_sent"})
+                result.items.append({"booking_code": booking.booking_code, "result": "skipped", "reason": "already_claimed"})
                 continue
 
             if dry_run:

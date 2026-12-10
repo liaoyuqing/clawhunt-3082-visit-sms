@@ -32,8 +32,9 @@ def test_confirmation_sends_exactly_one_sms_with_verify_code(create_booking, pro
 def test_manage_link_is_short_and_carries_no_booking_uuid(create_booking, provider):
     body = create_booking()
     link = provider.outbox[0].params["link"]
-    tail = link.rsplit("/m/", 1)[1]
+    tail, _, query = link.rsplit("/m/", 1)[1].partition("?")
     assert len(tail) == 8, "短链只带 8 位编码"
+    assert "e=" in query and "s=" in query, "短链带过期时间与签名"
     assert body["booking_code"] not in link
     assert body["booking_code"] != tail
 

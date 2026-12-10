@@ -28,7 +28,7 @@ from app.services.booking_service import (
     get_booking,
     reschedule_booking,
 )
-from app.services.manage_link import build_manage_url, mask_phone
+from app.services.manage_link import build_manage_url, mask_phone, verify_manage_link
 from app.services.reminder import run_due_reminders
 from app.services.sms.notifier import SmsNotifier
 
@@ -180,8 +180,14 @@ manage_router = APIRouter()
 @manage_router.get("/{manage_code}")
 def manage_page_endpoint(
     manage_code: str,
+    request: Request,
+    e: int | None = Query(default=None),
+    s: str | None = Query(default=None),
     session: Session = Depends(get_db),
 ) -> dict:
+    settings = request.app.state.settings
+    if not verify_manage_link(settings, manage_code, e, s):
+        raise HTTPException(status_code=404, detail={"code": "manage_link_not_found", "message": "短链无效或已失效"})
     booking = session.execute(
         select(Booking).where(Booking.manage_code == manage_code, Booking.deleted_at.is_(None))
     ).scalar_one_or_none()

@@ -177,3 +177,45 @@ def test_dedupe_key_is_per_booking_per_date():
     assert today().isoformat() in key
     assert TEMPLATE_VISIT_REMINDER in key
     assert key != dedupe_key_for(uuid.UUID(int=1), today() + timedelta(days=1))
+
+def test_pending_row_blocks_resend_and_reset_marks_failed(
+    create_booking, provider, settings, session_factory, notifier
+):
+    """崩溃留下的 pending 行也算已占用，重跑不会再发；reset 后才放行。"""
+    booking = create_booking(visit_date=_tomorrow())
+    provider.outbox.clear()
+    provider.attempts.clear()
+
+    with session_factory() as session:
+        row = session.execute(select(Booking).where(Booking.booking_code == booking["booking_code"])).scalar_one()
+        key = dedupe_key_for(row.id, row.visit_date)
+        session.add(
+            VisitNotifyLog(
+                booking_id=row.id,
+                org_id=row.org_id,
+                site_id=row.site_id,
+                template=TEMPLATE_VISIT_REMINDER,
+                status="pending",
+                attempt=1,
+                dedupe_key=key,
+            )
+        )
+        session.commit()
+
+    blocked = run_due_reminders(settings, session_factory, notifier, target_date=today() + timedelta(days=1))
+    assert blocked.sent == 0 and blocked.skipped == 1
+    assert provider.outbox == [], "pending 占用期间不能再发一次"
+
+    from app.services.reminder import reset_stale_pending
+
+    with session_factory() as session:
+        pending_row = session.execute(
+            select(VisitNotifyLog).where(VisitNotifyLog.dedupe_key == key)
+        ).scalar_one()
+        pending_row.created_at = datetime.now(ZoneInfo("UTC")) - timedelta(hours=2)
+        session.commit()
+
+    assert reset_stale_pending(session_factory, older_than_minutes=30) == 1
+    again = run_due_reminders(settings, session_factory, notifier, target_date=today() + timedelta(days=1))
+    assert again.sent == 1, "过期 pending 被清理后可以重发"
+    assert len(provider.outbox) == 1

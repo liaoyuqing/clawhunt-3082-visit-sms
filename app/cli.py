@@ -12,7 +12,7 @@ from datetime import date
 
 from app.config import Settings
 from app.db import build_engine, build_session_factory
-from app.services.reminder import run_due_reminders
+from app.services.reminder import reset_stale_pending, run_due_reminders
 from app.services.sms.factory import build_provider
 from app.services.sms.notifier import SmsNotifier
 
@@ -23,6 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
     reminders = sub.add_parser("reminders", help="给「到访前一天」的预约批量发提醒")
     reminders.add_argument("--date", help="到访日期 YYYY-MM-DD，默认明天")
     reminders.add_argument("--dry-run", action="store_true", help="只统计不发送")
+    reset = sub.add_parser("reset-pending", help="把超时未收尾的 pending 发送记录标记为 failed")
+    reset.add_argument("--older-than", type=int, default=30, help="超过多少分钟算超时，默认 30")
     return parser
 
 
@@ -39,6 +41,11 @@ def main(argv: list[str] | None = None) -> int:
             settings, session_factory, notifier, target_date=target, dry_run=args.dry_run
         )
         print(json.dumps(result.as_dict(), ensure_ascii=False, default=str))
+        return 0
+
+    if args.command == "reset-pending":
+        count = reset_stale_pending(session_factory, args.older_than)
+        print(json.dumps({"reset": count}, ensure_ascii=False))
         return 0
 
     print(f"unknown command: {args.command}", file=sys.stderr)

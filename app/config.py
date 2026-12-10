@@ -29,6 +29,9 @@ class Settings(BaseSettings):
 
     # 核验码：落库只存摘要与密文，密钥来自环境
     verify_code_key: str = ""
+    # 管理短链的 HMAC 签名密钥与有效期；留空时回落到 verify_code_key
+    manage_link_key: str = ""
+    manage_link_ttl_days: int = 30
 
     # 运维口（手动触发放提醒）
     admin_token: str = ""
@@ -67,6 +70,10 @@ class Settings(BaseSettings):
         也不会超过 SMS_MAX_ATTEMPTS（默认 3），避免失败时刷出更多短信。
         """
         return min(1 + max(0, self.sms_max_retries), max(1, self.sms_max_attempts))
+
+    @property
+    def manage_signing_key(self) -> str:
+        return self.manage_link_key or self.verify_code_key
 
     @property
     def aliyun_key_id(self) -> str:
